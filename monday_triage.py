@@ -184,6 +184,15 @@ def build_thread_summaries(messages, my_aliases):
         if my_msgs and my_msgs[-1] != last:
             my_last_action = "earlier_reply"
 
+        # Count how many others replied after my last message
+        replies_after_me = 0
+        if my_msgs:
+            last_my_idx = msgs.index(my_msgs[-1])
+            replies_after_me = len([
+                m for m in msgs[last_my_idx + 1:]
+                if _resolve_sender(m) not in my_aliases
+            ])
+
         # Skip threads where the last message is mine and nobody replied after
         if last_from_me and my_last_action == "reply":
             continue
@@ -196,6 +205,7 @@ def build_thread_summaries(messages, my_aliases):
                 "last_sender": sender,
                 "last_from_me": last_from_me,
                 "my_last_action": my_last_action,
+                "replies_after_me": replies_after_me,
                 "body_preview": body,
                 "has_attachment": bool(getattr(last, "Attachments", None) and last.Attachments.Count > 0),
                 "message_count": len(msgs),
@@ -214,6 +224,15 @@ SYSTEM_PROMPT = """\
 You are an executive assistant performing a Monday-morning email triage.
 You will receive a JSON array of email thread summaries.  For each thread,
 decide whether the user owes a response or has an open action item.
+
+Key fields to consider:
+- "my_last_action": "earlier_reply" means the user already replied earlier in the thread.
+- "replies_after_me": how many other people replied after the user's last message.
+  If the user asked a question and multiple people have already answered
+  (replies_after_me >= 1), the loop is likely closed — omit these unless the
+  body_preview suggests the replies didn't actually resolve things.
+- "last_from_me": if true and replies_after_me > 0, others responded to the user —
+  check whether the user still needs to act on those responses.
 
 Return ONLY a JSON array (no markdown fences, no commentary) where each
 element has these keys:
