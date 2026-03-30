@@ -1,7 +1,8 @@
 """
 Monday Morning Email Triage Tool
-Connects to local Outlook via COM, summarises threads, and uses Claude to
-identify threads where you owe a response or have open action items.
+Connects to local Outlook via COM, summarises threads, and uses an
+OpenAI-compatible LLM API to identify threads where you owe a response
+or have open action items.
 """
 
 import argparse
@@ -11,7 +12,7 @@ import os
 import sys
 from datetime import datetime, timedelta
 
-import anthropic
+from openai import OpenAI
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -247,23 +248,29 @@ def _batch_summaries(summaries):
 
 
 def call_llm(summaries):
-    """Send thread summaries to Claude and return parsed action items."""
-    client = anthropic.Anthropic()  # uses ANTHROPIC_API_KEY env var
+    """Send thread summaries to an OpenAI-compatible API and return parsed action items."""
+    client = OpenAI(
+        api_key=os.getenv("LLM_API_KEY"),
+        base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1"),
+    )
+    model = os.getenv("LLM_MODEL", "gpt-4o")
     batches = _batch_summaries(summaries)
-    log.info("LLM batches: %d  (total threads: %d)", len(batches), len(summaries))
+    log.info("LLM batches: %d  (total threads: %d)  model: %s", len(batches), len(summaries), model)
 
     all_actions = []
     for i, batch in enumerate(batches, 1):
         log.info("Sending batch %d/%d  (%d threads)", i, len(batches), len(batch))
         payload = json.dumps(batch, default=str)
-        response = client.messages.create(
-            model="claude-sonnet-4-20250514",
+        response = client.chat.completions.create(
+            model=model,
             max_tokens=4096,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": payload}],
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": payload},
+            ],
         )
-        text = response.content[0].text.strip()
-        # Strip markdown fences if the model wraps them anyway
+        text = response.choices[0].message.content.strip()
+        # Strip markdown fences if the model wraps them
         if text.startswith("```"):
             text = text.split("\n", 1)[1]
             if text.endswith("```"):
@@ -326,8 +333,8 @@ def main():
     parser.add_argument("-o", "--output", default="triage_output.md", help="Output markdown file path")
     args = parser.parse_args()
 
-    if not args.dry_run and not os.getenv("ANTHROPIC_API_KEY"):
-        log.error("ANTHROPIC_API_KEY not set. Use --dry-run or set the variable.")
+    if not args.dry_run and not os.getenv("LLM_API_KEY"):
+        log.error("LLM_API_KEY not set. Use --dry-run or set the variable.")
         sys.exit(1)
 
     outlook, namespace, my_email, my_aliases = connect_outlook()
